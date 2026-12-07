@@ -248,6 +248,7 @@
         group: "{{ ansible_facts['user_gid'] }}"
         mode: "0600"
       when:
+        - not ansible_check_mode
         - mysql_repl_role == 'master'
 
     # The archive is already compressed, so no rsync compression. A dropped
@@ -268,6 +269,7 @@
       retries: "{{ mariadb_resync_transfer_retries }}"
       delay: 60
       when:
+        - not ansible_check_mode
         - mysql_repl_role == 'slave'
         - item != inventory_hostname
 
@@ -319,6 +321,7 @@
         chdir: "{{ resync_snapshot_dir }}"
       register: mysql_binlog_file
       when:
+        - not ansible_check_mode
         - mysql_repl_role == 'slave'
 
     - name: get the binlog position
@@ -328,6 +331,7 @@
         chdir: "{{ resync_snapshot_dir }}"
       register: mysql_binlog_position
       when:
+        - not ansible_check_mode
         - mysql_repl_role == 'slave'
 
     # --move-back renames the files into the datadir (same filesystem)
@@ -363,6 +367,22 @@
       when:
         - mysql_repl_role == 'slave'
 
+    # Check mode creates no backup or archive, so the steps that need them
+    # are skipped; say what a real run would do instead
+    - name: report the resync (check mode)
+      ansible.builtin.debug:
+        msg: >-
+          {% if mysql_repl_role == 'master' %}
+          A real run would back up this master to {{ mariadb_resync_dir }}/backup and
+          compress it with zstd -T{{ mariadb_resync_zstd_threads }} -{{ mariadb_resync_zstd_level }},
+          keeping binlogs for {{ [mariadb_resync_binlog_expire_seconds | int, mysql_expire_logs_seconds | default(14400) | int] | max }} s.
+          {% else %}
+          A real run would stop MariaDB here, move {{ mariadb_datadir }} aside, restore
+          the master snapshot into it and start replication from the backup's binlog position.
+          {% endif %}
+      when:
+        - ansible_check_mode
+
     - name: start mysql on the replica
       become: true
       ansible.builtin.systemd_service:
@@ -388,6 +408,7 @@
         master_ssl_cert: "/etc/ssl/eqpress/{{ inventory_hostname }}.pem"
         master_ssl_key: "/etc/ssl/eqpress/{{ inventory_hostname }}.key"
       when:
+        - not ansible_check_mode
         - mysql_repl_role == 'slave'
       no_log: true
 
