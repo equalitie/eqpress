@@ -71,6 +71,9 @@
     - mysql_repl_role == 'slave'
   register: replica
   no_log: true
+  # read only; must run in --check too or a check run never shows a resync
+  changed_when: false
+  check_mode: false
   tags:
     - mysql
     - mysql_resync
@@ -195,7 +198,7 @@
     # set back after the slave runs, or by the next MariaDB restart.
     - name: keep binlogs on master for the length of the resync
       become: true
-      community.mysql.mysql_variables:
+      mysql_variables:
         variable: binlog_expire_logs_seconds
         value: "{{ [mariadb_resync_binlog_expire_seconds | int, mysql_expire_logs_seconds | default(14400) | int] | max }}"
         mode: global
@@ -504,7 +507,7 @@
 # still use the binlogs.
 - name: restore binlog expiry on master after the resync
   become: true
-  community.mysql.mysql_variables:
+  mysql_variables:
     variable: binlog_expire_logs_seconds
     value: "{{ mysql_expire_logs_seconds | default(14400) }}"
     mode: global
