@@ -111,10 +111,9 @@
 {% if web_server_docker is defined and web_server_docker %}
 [[inputs.docker]]
   endpoint = "unix:///var/run/docker.sock"
-  #perdevice = false
-  # perdevice = false so perdevice_include is used (the old default "true"
-  # ignores it and is deprecated, removed in telegraf 1.35). Same metrics.
-  perdevice = false
+  # No "perdevice" option: current telegraf removed it and rejects the whole
+  # config if it is set (then no config change is applied at all). Without
+  # it telegraf uses perdevice_include.
   perdevice_include = ["cpu", "blkio", "network"]
   gather_services = false
   timeout = "5s"
