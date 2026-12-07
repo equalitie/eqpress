@@ -8,3 +8,16 @@ ansible_rename_replica_ident: "2.11"
 # If /var/lib/mysql is its own mount, point this to a folder on that disk
 # that is outside the datadir.
 mariadb_resync_dir: "{{ mariadb_datadir | dirname }}/mariadb_resync"
+
+# Resync tuning. The master keeps serving sites during a resync, so the heavy
+# steps run at the lowest CPU/IO priority and zstd gets only part of the
+# cores: a quarter of the vCPUs Ansible finds (at least 1).
+mariadb_resync_zstd_threads: "{{ [1, (ansible_facts['processor_vcpus'] | default(4) | int) // 4] | max }}"
+mariadb_resync_zstd_level: 3
+# Binlog expiry on the master while a resync runs (seconds); the configured
+# value is put back once the slave is connected again.
+mariadb_resync_binlog_expire_seconds: 86400
+# Longest time one resync step (backup, archive, unpack, prepare) may run
+mariadb_resync_step_timeout: 43200
+# Retries of the archive transfer; each retry continues the partial file
+mariadb_resync_transfer_retries: 10
