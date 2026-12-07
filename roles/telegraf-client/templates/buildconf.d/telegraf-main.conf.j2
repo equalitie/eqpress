@@ -96,12 +96,15 @@
   perf_summary_events = []
   gather_table_schema = true
   gather_info_schema_auto_inc = true
-  gather_table_io_waits = true
-  gather_table_lock_waits = true
-  gather_index_io_waits = true
-  gather_event_waits = true
-  gather_file_events_stats = true
-  gather_perf_events_statements = true
+  # performance_schema gathers off: one series per table, index and query;
+  # from one cluster they filled InfluxDB max-series-per-database in hours.
+  # They sent nothing before performance_schema was turned on in MariaDB.
+  gather_table_io_waits = false
+  gather_table_lock_waits = false
+  gather_index_io_waits = false
+  gather_event_waits = false
+  gather_file_events_stats = false
+  gather_perf_events_statements = false
 {% else %}
 # inputs.mysql skipped because mysql_telegraf_user variables are not set
 {% endif %}
