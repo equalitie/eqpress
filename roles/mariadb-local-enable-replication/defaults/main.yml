@@ -21,3 +21,6 @@ mariadb_resync_binlog_expire_seconds: 86400
 mariadb_resync_step_timeout: 43200
 # Retries of the archive transfer; each retry continues the partial file
 mariadb_resync_transfer_retries: 10
+# Set with -e mariadb_resync_reuse_archive=true to rerun a resync that failed
+# after the archive was made: no new backup, the transfer resumes.
+mariadb_resync_reuse_archive: false

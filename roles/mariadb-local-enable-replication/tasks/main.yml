@@ -61,6 +61,22 @@
   tags:
     - mysql
 
+# A resync that failed part way leaves this marker on the slave (MariaDB
+# stopped, datadir moved aside). A rerun then resyncs again without asking
+# the stopped server for its replication status.
+- name: look for an unfinished resync on the slave
+  become: true
+  ansible.builtin.stat:
+    path: "{{ mariadb_resync_dir }}/resync-in-progress"
+  register: resync_marker
+  check_mode: false
+  when:
+    - mysql_repl_role is defined
+    - mysql_repl_role == 'slave'
+  tags:
+    - mysql
+    - mysql_resync
+
 - name: get replica replication status
   become: true
   mysql_replication:
@@ -69,6 +85,7 @@
   when:
     - mysql_repl_role is defined
     - mysql_repl_role == 'slave'
+    - not (resync_marker.stat.exists | default(false))
   register: replica
   no_log: true
   # read only; must run in --check too or a check run never shows a resync
@@ -84,7 +101,8 @@
   when:
     - mysql_repl_role is defined
     - mysql_repl_role == 'slave'
-    - (replica.Is_Replica is defined and not replica.Is_Replica) or (replica.Is_Slave is defined and not replica.Is_Slave) 
+    - (resync_marker.stat.exists | default(false)) or
+      (replica.Is_Replica is defined and not replica.Is_Replica) or (replica.Is_Slave is defined and not replica.Is_Slave)
   delegate_facts: true
   delegate_to: "{{ item }}"
   loop: "{{ ansible_play_batch }}"
@@ -136,6 +154,17 @@
         group: "{{ ansible_facts['user_gid'] }}"
         mode: "0700"
 
+    - name: mark the resync as in progress on the slave
+      become: true
+      ansible.builtin.file:
+        path: "{{ mariadb_resync_dir }}/resync-in-progress"
+        state: touch
+        mode: "0600"
+        modification_time: preserve
+        access_time: preserve
+      when:
+        - mysql_repl_role == 'slave'
+
     - name: stop the mysql server on the slave
       become: true
       ansible.builtin.systemd_service:
@@ -180,6 +209,30 @@
         name: zstd
         state: present
 
+    # -e mariadb_resync_reuse_archive=true after a failed transfer: keep the
+    # archive already made on the master (and any partial copy on the slave)
+    # instead of a new backup. Only while the master still has the binlogs
+    # from the time of that backup.
+    - name: look for the archive of an earlier attempt on master
+      become: true
+      ansible.builtin.stat:
+        path: "{{ resync_archive }}"
+        get_checksum: false
+      register: resync_archive_stat
+      when:
+        - mysql_repl_role == 'master'
+        - resync_reuse | bool
+
+    - name: stop when there is no archive to reuse
+      ansible.builtin.fail:
+        msg: >-
+          mariadb_resync_reuse_archive is set but {{ resync_archive }} does not
+          exist on the master. Run without it to make a new backup.
+      when:
+        - mysql_repl_role == 'master'
+        - resync_reuse | bool
+        - not resync_archive_stat.stat.exists
+
     # On the slave too: the transfer resumes a partial archive, so an
     # archive left by an earlier failed resync must not be there
     - name: remove any old attempts
@@ -187,6 +240,8 @@
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
+      when:
+        - not resync_reuse | bool
       loop:
         - "{{ mariadb_resync_dir }}/master-snapshot.tar.bz2"
         - "{{ resync_archive }}"
@@ -218,6 +273,7 @@
       async: "{{ mariadb_resync_step_timeout }}"
       poll: 30
       when:
+        - not resync_reuse | bool
         - mysql_repl_role == 'master'
 
     # zstd on part of the cores (mariadb_resync_zstd_threads) instead of
@@ -232,6 +288,7 @@
       async: "{{ mariadb_resync_step_timeout }}"
       poll: 30
       when:
+        - not resync_reuse | bool
         - mysql_repl_role == 'master'
 
     # Free the space of the uncompressed backup before the long transfer
@@ -241,6 +298,7 @@
         path: "{{ mariadb_resync_dir }}/backup"
         state: absent
       when:
+        - not resync_reuse | bool
         - mysql_repl_role == 'master'
 
     - name: let the admin user read the archive for the transfer
@@ -262,6 +320,8 @@
         dest: "{{ resync_archive }}"
         mode: push
         compress: false
+        # synchronize adds --delay-updates by default; rsync refuses it with --append-verify
+        delay_updates: false
         rsync_opts:
           - "--partial"
           - "--append-verify"
@@ -415,8 +475,17 @@
         - mysql_repl_role == 'slave'
       no_log: true
 
+    - name: clear the resync in progress marker on the slave
+      become: true
+      ansible.builtin.file:
+        path: "{{ mariadb_resync_dir }}/resync-in-progress"
+        state: absent
+      when:
+        - mysql_repl_role == 'slave'
+
   vars:
     resync_archive: "{{ mariadb_resync_dir }}/master-snapshot.tar.zst"
+    resync_reuse: "{{ mariadb_resync_reuse_archive }}"
     resync_snapshot_dir: "/var/lib/mariadb_master_snapshot/{{ ansible_facts.date_time.iso8601_basic_short }}"
   when:
     - mysql_repl_role is defined
