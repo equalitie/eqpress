@@ -55,31 +55,53 @@
   files = [ "/etc/telegraf/data/sumproc.influx" ]
   data_format = "influx"
 {% if mysql_telegraf_user is defined %}
+# MySQL in two parts. All the per-table/per-index queries across ~160 sites
+# take over a minute, so they run in their own, slower input; the server
+# wide metrics stay at once a minute. Global status is always collected by
+# the plugin, so it also comes with the slow input (a few extra points).
 [[inputs.mysql]]
-  # Many per-table/per-index queries (needed) across all sites: at the 10s
-  # agent interval collection did not finish in time ("Collection took
-  # longer than expected"), so collect MySQL metrics once a minute.
-  interval = "60s"
+  interval = "{{ telegraf_mysql_interval }}"
   servers = ["{{ mysql_telegraf_user.username }}:{{ mysql_telegraf_user.password }}@unix({{ mariadb_unix_socket }})/"]
   metric_version = 2
   name_suffix = "_v2"
-  table_schema_databases = []
-  perf_summary_events = []
+  mariadb_dialect = true
+  gather_global_vars = true
+  interval_slow = "30m"
   gather_process_list = true
   gather_user_statistics = true
   gather_innodb_metrics = true
   gather_binary_logs = true
-  gather_table_io_waits = true
-  gather_table_lock_waits = true
+  gather_slave_status = true
+  gather_table_schema = false
+  gather_info_schema_auto_inc = false
+  gather_table_io_waits = false
+  gather_table_lock_waits = false
+  gather_index_io_waits = false
+  gather_event_waits = false
+  gather_file_events_stats = false
+  gather_perf_events_statements = false
+[[inputs.mysql]]
+  interval = "{{ telegraf_mysql_slow_interval }}"
+  servers = ["{{ mysql_telegraf_user.username }}:{{ mysql_telegraf_user.password }}@unix({{ mariadb_unix_socket }})/"]
+  metric_version = 2
+  name_suffix = "_v2"
+  mariadb_dialect = true
+  gather_global_vars = false
+  gather_process_list = false
+  gather_user_statistics = false
+  gather_innodb_metrics = false
+  gather_binary_logs = false
+  gather_slave_status = false
+  table_schema_databases = []
+  perf_summary_events = []
   gather_table_schema = true
   gather_info_schema_auto_inc = true
-  gather_slave_status = true
+  gather_table_io_waits = true
+  gather_table_lock_waits = true
   gather_index_io_waits = true
   gather_event_waits = true
   gather_file_events_stats = true
   gather_perf_events_statements = true
-  interval_slow = "30m"
-  mariadb_dialect = true
 {% else %}
 # inputs.mysql skipped because mysql_telegraf_user variables are not set
 {% endif %}

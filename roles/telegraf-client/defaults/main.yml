@@ -13,3 +13,7 @@ telegraf_ping_output_file: "/etc/telegraf/buildconf.d/inputs-ping.conf"
 telegraf_edge_ip_file: "/etc/nginx/conf.d/set_real_ip.conf"
 telegraf_inputs_ping_placeholder: "####inputs.ping####"
 telegraf_buildconf_staging_file: "/etc/telegraf/buildconf.d/telegraf.conf"
+# MySQL metrics: server wide (status, InnoDB, replication, binlogs) and the
+# slow per-table/per-index queries (over a minute with ~160 sites)
+telegraf_mysql_interval: "60s"
+telegraf_mysql_slow_interval: "10m"
