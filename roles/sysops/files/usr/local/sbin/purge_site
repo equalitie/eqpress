@@ -30,7 +30,7 @@ HELP;
   exit(0);
 }
 
-if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $domain)) {
+if (!preg_match('/^[a-z0-9][a-z0-9.-]*\.[a-z0-9-]{2,}$/', $domain)) {
   fwrite(STDERR, "Invalid domain format.\n");
   exit(1);
 }
@@ -174,7 +174,7 @@ function purge_site($domain)
   // wp-config.php is editable by the site: only plain names are used in
   // commands run as root (no override, not even with --force-db).
   foreach (['DB_NAME' => $dbName, 'DB_USER' => $dbUser] as $key => $value) {
-    if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $value)) {
+    if (!preg_match('/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/', $value)) {
       fwrite(STDERR, "Aborting: {$key} '{$value}' in {$wpConfig} is not a plain name.\n");
       exit(1);
     }
