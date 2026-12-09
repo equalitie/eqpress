@@ -376,23 +376,26 @@ function do_wpadmin_ssl( $domain, $ssl_state ) {
 		process_errors( "eqpress-console-proxy: wpadmin_ssl error. " .  $wp_dir . "/wp-config.php not found. Domain is $domain.", true );
 	
 	if ( 'off' == $ssl_state ) {
-		$new_state_admin = "'FORCE_SSL_ADMIN', false";
-		$new_state_login = "'FORCE_SSL_LOGIN', false";
+		$ssl_admin = false;
+		$ssl_login = false;
 	} else if ( 'admin' == $ssl_state ) {
-		$new_state_admin = "'FORCE_SSL_ADMIN', true";
-		$new_state_login = "'FORCE_SSL_LOGIN', true";
+		$ssl_admin = true;
+		$ssl_login = true;
 	} else if ( 'login' == $ssl_state ) {
-		$new_state_admin = "'FORCE_SSL_ADMIN', false";
-		$new_state_login = "'FORCE_SSL_LOGIN', true";
+		$ssl_admin = false;
+		$ssl_login = true;
 	} else
 		process_errors( "eqpress-console-proxy: wpadmin_ssl error. Unexpeced ssl_state argument: $ssl_state. Domain is $domain.", true );
-	
+
 	$old_wp_config = file_get_contents( $wp_config_file );
-	file_put_contents( $backup_wp_config, $old_wp_config );
-	$new_wp_config = preg_replace( '/\'FORCE_SSL_ADMIN\', *(true|false)/', $new_state_admin, $old_wp_config );
-	$old_wp_config = $new_wp_config;
-	$new_wp_config = preg_replace( '/\'FORCE_SSL_LOGIN\', *(true|false)/', $new_state_login, $old_wp_config );
-	file_put_contents( $wp_config_file, $new_wp_config );
+	if ( false === $old_wp_config )
+		wp_config_fail( $domain, "cannot read $wp_config_file" );
+	$new_wp_config = set_wp_config_bool( $old_wp_config, 'FORCE_SSL_ADMIN', $ssl_admin, $changed_admin );
+	// FORCE_SSL_LOGIN is deprecated in WordPress, so a config without it is fine
+	$new_wp_config = set_wp_config_bool( $new_wp_config, 'FORCE_SSL_LOGIN', $ssl_login, $changed_login );
+	if ( 0 === $changed_admin )
+		wp_config_fail( $domain, "no define( 'FORCE_SSL_ADMIN', true|false ) found in $wp_config_file" );
+	save_wp_config( $domain, $wp_config_file, $backup_wp_config, $old_wp_config, $new_wp_config );
 	echo "<p>Well done!</p>";
 }
 
@@ -415,17 +418,57 @@ function do_editor( $domain, $edits ) {
 		process_errors( "eqpress-console-proxy: admin-editor error. " .  $wp_dir . "/wp-config.php not found. Domain is $domain.", true );
 	
 	if ( 'off' == $edits ) {
-		$new_state = "'DISALLOW_FILE_EDIT', true";
+		$disallow = true;
 	} else if ( 'on' == $edits ) {
-		$new_state = "'DISALLOW_FILE_EDIT', false";
+		$disallow = false;
 	} else
 		process_errors( "eqpress-console-proxy: admin-editor error. Unexpected edits argument: $edits. Domain is $domain.", true );
-	
+
 	$old_wp_config = file_get_contents( $wp_config_file );
-	file_put_contents( $backup_wp_config, $old_wp_config );
-	$new_wp_config = preg_replace( '/\'DISALLOW_FILE_EDIT\', *(true|false)/', $new_state, $old_wp_config );
-	file_put_contents( $wp_config_file, $new_wp_config );
+	if ( false === $old_wp_config )
+		wp_config_fail( $domain, "cannot read $wp_config_file" );
+	$new_wp_config = set_wp_config_bool( $old_wp_config, 'DISALLOW_FILE_EDIT', $disallow, $changed );
+	if ( 0 === $changed )
+		wp_config_fail( $domain, "no define( 'DISALLOW_FILE_EDIT', true|false ) found in $wp_config_file" );
+	save_wp_config( $domain, $wp_config_file, $backup_wp_config, $old_wp_config, $new_wp_config );
 	echo "<p>Well done!</p>";
+}
+
+/**
+ * Set every define( 'NAME', true|false ) in wp-config.php contents to $value.
+ *
+ * Accepts either quote style, any spacing, DEFINE and TRUE/False in any case
+ * (all valid PHP). Lines that are commented out are changed too, which is
+ * harmless. $count is set to the number of defines found.
+ *
+ * @return string the new contents.
+ */
+function set_wp_config_bool( $contents, $name, $value, &$count ) {
+	// define, true and false in any case; the constant name is case-sensitive
+	$pattern = '/((?i:define)\s*\(\s*([\'"])' . $name . '\2\s*,\s*)((?i:true|false))(\s*[,)])/';
+	return preg_replace( $pattern, '${1}' . ( $value ? 'true' : 'false' ) . '${4}', $contents, -1, $count );
+}
+
+/**
+ * Keep a backup, then write the new wp-config.php. Fails (no "Well done!")
+ * when either write does not work, e.g. a locked down site.
+ */
+function save_wp_config( $domain, $wp_config_file, $backup_wp_config, $old_wp_config, $new_wp_config ) {
+	if ( false === file_put_contents( $backup_wp_config, $old_wp_config ) )
+		wp_config_fail( $domain, "cannot write backup $backup_wp_config" );
+	if ( false === file_put_contents( $wp_config_file, $new_wp_config ) )
+		wp_config_fail( $domain, "cannot write $wp_config_file" );
+}
+
+/**
+ * Tell the console the change was not made (non-200, so it does not show
+ * "New settings will take effect") and log why.
+ */
+function wp_config_fail( $domain, $reason ) {
+	error_log( "eqpress-console-proxy: wp-config.php not changed for $domain: $reason" );
+	http_response_code( 500 );
+	echo "<p>Sorry, this setting could not be changed automatically. Please contact support.</p>";
+	exit;
 }
 
 /**

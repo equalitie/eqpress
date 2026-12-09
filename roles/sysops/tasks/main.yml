@@ -156,12 +156,14 @@
   loop:
     - chcustown
     - eq_site_sftp_user
+    - eq_wp_config_get
     - chepown
     - chwebown
     - check-mem.pl
     - check_size_of_php_error_logs.sh
     - class-http-log-parser.php
     - eq_admin_emails.sh
+    - eq_check_wp_config.sh
     - eq_deactivate_site.sh
     - eq_get_sftp_user.sh
     - eq_plugin_blacklist.php

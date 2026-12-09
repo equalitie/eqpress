@@ -36,10 +36,10 @@ function check_is_wordpress
 
 function get_db_name
 {
+  # Read DB_NAME as PHP reads wp-config.php, without running it. Prints
+  # nothing (and the reason on stderr) when it cannot be read for certain.
   local my_dir=$1
-  local my_wp=$my_dir/wordpress
-  local dbinfo=($(grep DB_NAME $my_wp/wp-config.php | tr "'" '\n'))
-  echo ${dbinfo[3]}
+  /usr/local/sbin/eq_wp_config_get "$my_dir/wordpress/wp-config.php" DB_NAME
 }
 
 function backup_wp_db
@@ -147,7 +147,7 @@ function do_snapshot
       # are allowed (names come from domains), but not first: gzip and mv
       # would read a leading "-" as an option.
       if [[ ! "$DBNAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
-        echo "Invalid DB_NAME in $site/wordpress/wp-config.php, skipping"
+        echo "Invalid or unreadable DB_NAME [$DBNAME] in $site/wordpress/wp-config.php, skipping"
         return 1
       fi
       if lock_site $site; then

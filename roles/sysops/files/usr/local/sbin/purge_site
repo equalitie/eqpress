@@ -84,14 +84,15 @@ function action($description, callable $callback)
   }
 }
 
+// Read a constant as PHP reads wp-config.php, without running it. Returns
+// null when it cannot be read for certain (eq_wp_config_get prints why on
+// stderr), e.g. commented-out or conflicting defines, or non-literal values.
 function extract_wp_config_value($file, $key)
 {
   if (!file_exists($file)) return null;
-  $contents = file_get_contents($file);
-  if (preg_match("/define\s*\(\s*['\"]{$key}['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)/", $contents, $matches)) {
-    return $matches[1];
-  }
-  return null;
+  $value = shell_exec('/usr/local/sbin/eq_wp_config_get ' . escapeshellarg($file) . ' ' . escapeshellarg($key));
+  if (!is_string($value) || $value === '') return null;
+  return $value;
 }
 
 function archive_site($webRoot, $nginxAvailable, $nginxEnabled, $phpFpmPool, $dbName, $archiveFile, $archiveRoot)
