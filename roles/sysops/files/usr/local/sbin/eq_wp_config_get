@@ -1,0 +1,200 @@
+#!/usr/bin/env php
+<?php
+/**
+ * eq_wp_config_get <wp-config.php> <CONSTANT>
+ * eq_wp_config_get --duplicates <wp-config.php>
+ *
+ * Print the value of a constant defined in a WordPress wp-config.php, such as
+ * DB_NAME or DB_USER, without running the file. Scripts that run as root use
+ * this, and wp-config.php can be edited by the site, so the file is only
+ * tokenized (as PHP itself reads it), never included or evaluated.
+ *
+ * Accepted, as PHP accepts them:
+ *   define('X', 'v');  define( "X" , "v" );  DEFINE('X','v', true);  \define(...)
+ *   several statements on one line, comments anywhere (commented-out code is
+ *   ignored), and top-level  const X = 'v';
+ *
+ * Refused (exit 1, reason on stderr, nothing on stdout), because the value
+ * cannot be known for certain without running the file:
+ *   - not defined in this file by a plain define()/const (e.g. only in an
+ *     included file)
+ *   - the value is not a plain string literal (getenv(), concatenation,
+ *     variables, escape sequences in double quotes, numbers)
+ *   - defined more than once with different values (e.g. conditional
+ *     defines), or a define() whose constant name is not a literal
+ *   - the value contains control characters
+ *   - the file is a symlink, too large, or unreadable
+ *
+ * The same constant defined more than once with the same value is accepted
+ * (PHP warns "already defined" but the value is the same).
+ *
+ * --duplicates lists constants defined more than once (name and lines).
+ */
+
+const MAX_SIZE = 1048576;
+
+function fail($msg)
+{
+  fwrite(STDERR, "eq_wp_config_get: $msg\n");
+  exit(1);
+}
+
+/** Decode a T_CONSTANT_ENCAPSED_STRING token, or return null if not plain. */
+function literal($text)
+{
+  $quote = $text[0];
+  $inner = substr($text, 1, -1);
+  if ($quote === "'") {
+    // Single quotes: only \\ and \' are escapes
+    $value = strtr($inner, ['\\\\' => '\\', "\\'" => "'"]);
+  } elseif ($quote === '"') {
+    // Double quotes: refuse escape sequences rather than guess at them
+    if (strpos($inner, '\\') !== false) return null;
+    $value = $inner;
+  } else {
+    return null;
+  }
+  if (preg_match('/[\x00-\x1F\x7F]/', $value)) return null;
+  return $value;
+}
+
+/**
+ * Return a list of definitions: [name, value|null, line]. name is null for a
+ * define() whose name is not a literal; value is null when not a plain literal.
+ */
+function definitions($file)
+{
+  if (!function_exists('token_get_all')) fail('PHP tokenizer extension is not available');
+  if (is_link($file)) fail("$file is a symlink, refusing");
+  if (!is_file($file) || !is_readable($file)) fail("$file is not a readable file");
+  if (filesize($file) > MAX_SIZE) fail("$file is larger than " . MAX_SIZE . " bytes");
+  $code = file_get_contents($file);
+  if ($code === false) fail("cannot read $file");
+
+  // Significant tokens only: no whitespace or comments
+  $skip = [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT];
+  $toks = [];
+  foreach (token_get_all($code) as $t) {
+    if (is_array($t) && in_array($t[0], $skip, true)) continue;
+    $toks[] = $t;
+  }
+
+  $hasNamespace = false;
+  foreach ($toks as $t) {
+    if (is_array($t) && $t[0] === T_NAMESPACE) $hasNamespace = true;
+  }
+
+  $notCall = [T_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW, T_CONST];
+  if (defined('T_NULLSAFE_OBJECT_OPERATOR')) $notCall[] = T_NULLSAFE_OBJECT_OPERATOR;
+  $fq = defined('T_NAME_FULLY_QUALIFIED') ? T_NAME_FULLY_QUALIFIED : -1;
+
+  $defs = [];
+  $depth = 0;
+  $n = count($toks);
+  for ($i = 0; $i < $n; $i++) {
+    $t = $toks[$i];
+    if (!is_array($t)) {
+      if ($t === '{') $depth++;
+      elseif ($t === '}') $depth--;
+      continue;
+    }
+    if ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES) {
+      $depth++;
+      continue;
+    }
+
+    // define( NAME , VALUE [, ...] )
+    $isDefine = ($t[0] === T_STRING && strtolower($t[1]) === 'define')
+      || ($t[0] === $fq && strtolower($t[1]) === '\\define');
+    if ($isDefine) {
+      $prev = $toks[$i - 1] ?? null;
+      if (is_array($prev) && in_array($prev[0], $notCall, true)) continue;
+      if (($toks[$i + 1] ?? null) !== '(') continue;
+      $line = $t[2];
+      $nameTok = $toks[$i + 2] ?? null;
+      $name = (is_array($nameTok) && $nameTok[0] === T_CONSTANT_ENCAPSED_STRING) ? literal($nameTok[1]) : null;
+      $value = null;
+      if ($name !== null && ($toks[$i + 3] ?? null) === ',') {
+        $valTok = $toks[$i + 4] ?? null;
+        $after = $toks[$i + 5] ?? null;
+        if (is_array($valTok) && $valTok[0] === T_CONSTANT_ENCAPSED_STRING && ($after === ')' || $after === ',')) {
+          $value = literal($valTok[1]);
+        }
+      }
+      $defs[] = [$name, $value, $line];
+      continue;
+    }
+
+    // Global const NAME = VALUE [, NAME = VALUE] ;  (top level, no namespace)
+    if ($t[0] === T_CONST && $depth === 0 && !$hasNamespace) {
+      $j = $i + 1;
+      while (true) {
+        $nameTok = $toks[$j] ?? null;
+        if (!is_array($nameTok) || $nameTok[0] !== T_STRING || ($toks[$j + 1] ?? null) !== '=') break;
+        $valTok = $toks[$j + 2] ?? null;
+        $after = $toks[$j + 3] ?? null;
+        $value = null;
+        if (is_array($valTok) && $valTok[0] === T_CONSTANT_ENCAPSED_STRING && ($after === ';' || $after === ',')) {
+          $value = literal($valTok[1]);
+        }
+        $defs[] = [$nameTok[1], $value, $nameTok[2]];
+        // Skip to the next "," or ";" at this level
+        $j += 2;
+        $paren = 0;
+        while ($j < $n) {
+          $x = $toks[$j];
+          if ($x === '(' || $x === '[') $paren++;
+          elseif ($x === ')' || $x === ']') $paren--;
+          elseif ($paren === 0 && ($x === ',' || $x === ';')) break;
+          $j++;
+        }
+        if (($toks[$j] ?? null) !== ',') break;
+        $j++;
+      }
+      $i = $j;
+    }
+  }
+  return $defs;
+}
+
+$args = array_slice($argv, 1);
+
+if (count($args) === 2 && $args[0] === '--duplicates') {
+  $seen = [];
+  foreach (definitions($args[1]) as [$name, $value, $line]) {
+    if ($name !== null) $seen[$name][] = $line;
+  }
+  $found = 0;
+  foreach ($seen as $name => $lines) {
+    if (count($lines) > 1) {
+      echo "$name lines " . implode(',', $lines) . "\n";
+      $found++;
+    }
+  }
+  exit($found ? 1 : 0);
+}
+
+if (count($args) !== 2 || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $args[1])) {
+  fwrite(STDERR, "usage: eq_wp_config_get <wp-config.php> <CONSTANT>\n");
+  fwrite(STDERR, "       eq_wp_config_get --duplicates <wp-config.php>\n");
+  exit(2);
+}
+[$file, $key] = $args;
+
+$values = [];
+$lines = [];
+foreach (definitions($file) as [$name, $value, $line]) {
+  if ($name === null) fail("$file line $line: define() with a name that is not a plain string, cannot be sure of $key");
+  if ($name !== $key) continue;
+  if ($value === null) fail("$file line $line: $key is not a plain string literal");
+  $values[] = $value;
+  $lines[] = $line;
+}
+if (!$values) fail("$key is not defined with a plain define() in $file");
+if (count(array_unique($values)) > 1) {
+  fail("$key is defined with different values in $file (lines " . implode(',', $lines) . ")");
+}
+
+echo $values[0];
+if (stream_isatty(STDOUT)) echo "\n";
+exit(0);
