@@ -143,8 +143,10 @@ function do_snapshot
       echo "Snapshot for $site"
       DBNAME=$(get_db_name $site)
       # DBNAME comes from a file the site can edit; it is used in paths that
-      # root moves and chowns, so only allow plain database names.
-      if [[ ! "$DBNAME" =~ ^[A-Za-z0-9_]+$ ]]; then
+      # root moves and chowns, so only allow plain database names. Hyphens
+      # are allowed (names come from domains), but not first: gzip and mv
+      # would read a leading "-" as an option.
+      if [[ ! "$DBNAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
         echo "Invalid DB_NAME in $site/wordpress/wp-config.php, skipping"
         return 1
       fi
