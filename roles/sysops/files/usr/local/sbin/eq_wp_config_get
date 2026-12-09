@@ -39,7 +39,10 @@ function fail($msg)
   exit(1);
 }
 
-/** Decode a T_CONSTANT_ENCAPSED_STRING token, or return null if not plain. */
+/**
+ * Decode a T_CONSTANT_ENCAPSED_STRING token. Returns [value, null], or
+ * [null, reason] if it is not plain.
+ */
 function literal($text)
 {
   $quote = $text[0];
@@ -49,27 +52,59 @@ function literal($text)
     $value = strtr($inner, ['\\\\' => '\\', "\\'" => "'"]);
   } elseif ($quote === '"') {
     // Double quotes: refuse escape sequences rather than guess at them
-    if (strpos($inner, '\\') !== false) return null;
+    if (strpos($inner, '\\') !== false) return [null, 'is in double quotes with a \\ escape'];
     $value = $inner;
   } else {
-    return null;
+    return [null, 'is not a quoted string'];
   }
-  if (preg_match('/[\x00-\x1F\x7F]/', $value)) return null;
-  return $value;
+  if (preg_match('/[\x00-\x1F\x7F]/', $value)) return [null, 'contains control characters (such as a line break)'];
+  return [$value, null];
 }
 
 /**
- * Return a list of definitions: [name, value|null, line]. name is null for a
- * define() whose name is not a literal; value is null when not a plain literal.
+ * Read the value starting at token $k, which must be followed by one of
+ * $ends. Returns [value, null], or [null, reason] when it is not a plain
+ * string literal.
+ */
+function value_at($toks, $k, $ends)
+{
+  $t = $toks[$k] ?? null;
+  $next = $toks[$k + 1] ?? null;
+  if (is_array($t) && $t[0] === T_CONSTANT_ENCAPSED_STRING) {
+    if ($next === '.') return [null, 'is built by joining strings with .'];
+    if (!in_array($next, $ends, true)) return [null, 'is not a plain string'];
+    return literal($t[1]);
+  }
+  if ($t === '"') return [null, 'is in double quotes with a $variable in it (PHP replaces it)'];
+  if (!is_array($t)) return [null, 'is not a plain string'];
+  switch ($t[0]) {
+    case T_START_HEREDOC:
+      return [null, 'is a heredoc string'];
+    case T_VARIABLE:
+      return [null, "comes from the variable {$t[1]}"];
+    case T_LNUMBER:
+    case T_DNUMBER:
+      return [null, 'is a number, not a quoted string'];
+    case T_STRING:
+      if ($next === '(') return [null, "comes from the function {$t[1]}()"];
+      return [null, "comes from the constant {$t[1]}"];
+  }
+  return [null, 'is not a plain string'];
+}
+
+/**
+ * Return a list of definitions: [name, value|null, line, reason|null]. name
+ * is null for a define() whose name is not a literal; value is null (and
+ * reason says why) when it is not a plain literal.
  */
 function definitions($file)
 {
   if (!function_exists('token_get_all')) fail('PHP tokenizer extension is not available');
-  if (is_link($file)) fail("$file is a symlink, refusing");
-  if (!is_file($file) || !is_readable($file)) fail("$file is not a readable file");
-  if (filesize($file) > MAX_SIZE) fail("$file is larger than " . MAX_SIZE . " bytes");
+  if (is_link($file)) fail("$file: is a symlink, not read for safety");
+  if (!is_file($file) || !is_readable($file)) fail("$file: file not found or not readable");
+  if (filesize($file) > MAX_SIZE) fail("$file: larger than " . MAX_SIZE . " bytes, not read");
   $code = file_get_contents($file);
-  if ($code === false) fail("cannot read $file");
+  if ($code === false) fail("$file: cannot read the file");
 
   // Significant tokens only: no whitespace or comments
   $skip = [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT];
@@ -112,16 +147,13 @@ function definitions($file)
       if (($toks[$i + 1] ?? null) !== '(') continue;
       $line = $t[2];
       $nameTok = $toks[$i + 2] ?? null;
-      $name = (is_array($nameTok) && $nameTok[0] === T_CONSTANT_ENCAPSED_STRING) ? literal($nameTok[1]) : null;
+      $name = (is_array($nameTok) && $nameTok[0] === T_CONSTANT_ENCAPSED_STRING) ? literal($nameTok[1])[0] : null;
       $value = null;
+      $reason = 'is not a plain string';
       if ($name !== null && ($toks[$i + 3] ?? null) === ',') {
-        $valTok = $toks[$i + 4] ?? null;
-        $after = $toks[$i + 5] ?? null;
-        if (is_array($valTok) && $valTok[0] === T_CONSTANT_ENCAPSED_STRING && ($after === ')' || $after === ',')) {
-          $value = literal($valTok[1]);
-        }
+        [$value, $reason] = value_at($toks, $i + 4, [')', ',']);
       }
-      $defs[] = [$name, $value, $line];
+      $defs[] = [$name, $value, $line, $reason];
       continue;
     }
 
@@ -131,13 +163,8 @@ function definitions($file)
       while (true) {
         $nameTok = $toks[$j] ?? null;
         if (!is_array($nameTok) || $nameTok[0] !== T_STRING || ($toks[$j + 1] ?? null) !== '=') break;
-        $valTok = $toks[$j + 2] ?? null;
-        $after = $toks[$j + 3] ?? null;
-        $value = null;
-        if (is_array($valTok) && $valTok[0] === T_CONSTANT_ENCAPSED_STRING && ($after === ';' || $after === ',')) {
-          $value = literal($valTok[1]);
-        }
-        $defs[] = [$nameTok[1], $value, $nameTok[2]];
+        [$value, $reason] = value_at($toks, $j + 2, [';', ',']);
+        $defs[] = [$nameTok[1], $value, $nameTok[2], $reason];
         // Skip to the next "," or ";" at this level
         $j += 2;
         $paren = 0;
@@ -161,7 +188,7 @@ $args = array_slice($argv, 1);
 
 if (count($args) === 2 && $args[0] === '--duplicates') {
   $seen = [];
-  foreach (definitions($args[1]) as [$name, $value, $line]) {
+  foreach (definitions($args[1]) as [$name, $value, $line, $reason]) {
     if ($name !== null) $seen[$name][] = $line;
   }
   $found = 0;
@@ -181,18 +208,23 @@ if (count($args) !== 2 || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $args[1])) {
 }
 [$file, $key] = $args;
 
+$fix = "write it as define( '$key', 'value' ); with single quotes";
 $values = [];
 $lines = [];
-foreach (definitions($file) as [$name, $value, $line]) {
-  if ($name === null) fail("$file line $line: define() with a name that is not a plain string, cannot be sure of $key");
+foreach (definitions($file) as [$name, $value, $line, $reason]) {
+  if ($name === null) {
+    fail("$file: line $line: define() takes its name from code, not a quoted name, so it is not certain what sets $key; write each setting as define( 'NAME', 'value' );");
+  }
   if ($name !== $key) continue;
-  if ($value === null) fail("$file line $line: $key is not a plain string literal");
+  if ($value === null) fail("$file: line $line: $key $reason; $fix");
   $values[] = $value;
   $lines[] = $line;
 }
-if (!$values) fail("$key is not defined with a plain define() in $file");
+if (!$values) {
+  fail("$file: $key is not set in this file (it may be set in another file wp-config.php includes); $fix");
+}
 if (count(array_unique($values)) > 1) {
-  fail("$key is defined with different values in $file (lines " . implode(',', $lines) . ")");
+  fail("$file: $key is set more than once with different values (lines " . implode(',', $lines) . "), so it depends on which runs; keep one $key line");
 }
 
 echo $values[0];

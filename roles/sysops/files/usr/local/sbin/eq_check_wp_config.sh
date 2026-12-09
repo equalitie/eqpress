@@ -7,12 +7,10 @@
 # that read wp-config.php. Changes nothing.
 #
 #   1. DB_NAME, DB_USER, DB_PASSWORD read with eq_wp_config_get (as PHP
-#      reads the file, without running it). Reports values that cannot be
-#      read for certain, names that break the name rule, and sites where the
-#      older parsers read something different:
-#        grep/split parser: site_snapshot.sh (DB_NAME), eq_site_sftp_user and
-#                           monit_console_reset_password.sh (DB_USER)
-#        purge_site regex:  DB_NAME, DB_USER, DB_PASSWORD (no values shown)
+#      reads the file, without running it), as site_snapshot.sh,
+#      eq_site_sftp_user, the console password reset and purge_site read
+#      them. Reports values that cannot be read for certain (those scripts
+#      skip the site) and names that break the name rule.
 #   2. Constants defined more than once. PHP warns "Constant X already
 #      defined" for the second one.
 #   3. Console toggles (Plugin Editor, SSL for wp-admin) need a
@@ -40,28 +38,13 @@ if [ "$1" = "-v" ]; then
 	shift
 fi
 if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-	sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'
 	exit 0
 fi
 
 command -v wp >/dev/null 2>&1 || { echo "wp-cli not found" >&2; exit 1; }
 GET=/usr/local/sbin/eq_wp_config_get
 [ -x "$GET" ] || { echo "$GET not found" >&2; exit 1; }
-
-# The parsers the root scripts used before eq_wp_config_get, to show which
-# sites they read differently.
-old_split_parser()
-{
-	local info
-	info=($(grep "$2" "$1" | tr "'" '\n'))
-	printf '%s' "${info[3]}"
-}
-
-old_purge_parser()
-{
-	php -r '$c = file_get_contents($argv[1]); $k = $argv[2];
-		if (preg_match("/define\s*\(\s*[\x27\"]{$k}[\x27\"]\s*,\s*[\x27\"]([^\x27\"]+)[\x27\"]\s*\)/", $c, $m)) echo $m[1];' -- "$1" "$2" 2>/dev/null
-}
 
 check_site()
 {
@@ -78,46 +61,41 @@ check_site()
 	fi
 
 	# 1. Database settings, read as PHP reads them
-	local key val err old
+	local key val impact
+	local -A reported=()
 	for key in DB_NAME DB_USER DB_PASSWORD; do
+		case $key in
+			DB_NAME)     impact="no nightly database backup, purge_site refuses" ;;
+			DB_USER)     impact="SFTP password reset (console and chpass.sh), chcustown and purge_site refuse" ;;
+			DB_PASSWORD) impact="purge_site refuses" ;;
+		esac
 		val=$("$GET" "$config" "$key" 2>&1 >/dev/null)
 		if [ -n "$val" ]; then
-			issues+=("$key cannot be read for certain, scripts will skip this site: ${val#eq_wp_config_get: }")
+			val=${val#eq_wp_config_get: }
+			issues+=("${val#"$config": }")
+			reported[$key]=1
+			issues+=("    Effect: $impact")
 			continue
 		fi
 		val=$("$GET" "$config" "$key" 2>/dev/null)
-		if [ "$key" != DB_PASSWORD ]; then
-			if [[ ! "$val" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
-				issues+=("$key is [$val], not a plain name (letters, digits, _ and -, not starting with -)")
-			fi
-			old=$(old_split_parser "$config" "$key")
-			if [ "$old" != "$val" ]; then
-				if [ "$key" = DB_NAME ]; then
-					issues+=("DB_NAME is [$val] but site_snapshot.sh (old parser) reads [$old]")
-				else
-					issues+=("DB_USER is [$val] but eq_site_sftp_user/console reset (old parser) read [$old]")
-				fi
-			fi
-		fi
-		old=$(old_purge_parser "$config" "$key")
-		if [ "$old" != "$val" ]; then
-			if [ "$key" = DB_PASSWORD ]; then
-				issues+=("DB_PASSWORD: purge_site (old parser) reads a different value")
-			else
-				issues+=("$key is [$val] but purge_site (old parser) reads [$old]")
-			fi
+		if [ "$key" != DB_PASSWORD ] && [[ ! "$val" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
+			issues+=("$key is '$val': only letters, digits, _ and - are allowed, not starting with -")
+			issues+=("    Effect: $impact")
 		fi
 	done
 
 	# 2. Constants defined more than once (secrets: line numbers only)
-	local name lines l
+	local name lines l label
 	while read -r name _ lines; do
 		[ -n "$name" ] || continue
-		issues+=("$name defined more than once (lines $lines):")
+		# Already reported above with its effect
+		[ -n "${reported[$name]}" ] && continue
+		issues+=("$name is set more than once (lines $lines). If more than one runs, PHP warns \"already defined\" and keeps the first: remove the extra line (fine if they are in if/else):")
 		if [[ "$name" =~ PASSWORD|KEY|SALT ]]; then
+			issues+=("    (secret value, lines not shown)")
 			continue
 		fi
-		for l in ${lines//,/ }; do
+		for l in $(tr ',' '\n' <<< "$lines" | sort -nu); do
 			issues+=("    $l:$(sed -n "${l}p" "$config")")
 		done
 	done < <("$GET" --duplicates "$config" 2>&1)
@@ -127,9 +105,10 @@ check_site()
 	#    deprecated in WordPress and optional for the console.
 	for name in DISALLOW_FILE_EDIT FORCE_SSL_ADMIN; do
 		if ! grep -qP "(?i:define)\s*\(\s*(['\"])$name\1\s*,\s*(?i:true|false)\s*[,)]" "$config"; then
-			issues+=("console: no define( '$name', true|false ), its console toggle will report an error:")
+			if [ "$name" = DISALLOW_FILE_EDIT ]; then label="Plugin and Theme Editor"; else label="Admin Over SSL"; fi
+			issues+=("Console \"$label\" setting will fail: needs define( '$name', true ); or false. Found:")
 			while IFS= read -r line; do issues+=("    $line"); done \
-				< <(grep -n "$name" "$config")
+				< <(grep -n "$name" "$config" || echo "nothing (not set)")
 		fi
 	done
 
@@ -140,11 +119,14 @@ check_site()
 	out=$(cd "$my_wp" && timeout 60 sudo -u "$owner" wp $root_flag db query 'SELECT 1' \
 		--skip-column-names --path="$my_wp" 2>&1 >/dev/null)
 	rc=$?
+	# wp-cli loads wp-config.php as eval()'d code; its line numbers can be a
+	# few lines off from the file, so say "near"
 	while IFS= read -r line; do
-		[ -n "$line" ] && issues+=("wp-cli (as $owner): $line")
-	done < <(grep -E 'PHP (Warning|Notice|Deprecated|Fatal|Parse)|^Error|^Warning' <<< "$out")
+		[ -n "$line" ] && issues+=("Loading wp-config.php (as $owner): $line")
+	done < <(grep -E 'PHP (Warning|Notice|Deprecated|Fatal|Parse)|^Error|^Warning' <<< "$out" \
+		| sed -E "s#in phar://[^ ]*Runner\.php\([0-9]+\) : eval\(\)'d code on line ([0-9]+)#in wp-config.php near line \1#")
 	if [ $rc -ne 0 ]; then
-		issues+=("wp-cli (as $owner) exited with status $rc; database export would fail")
+		issues+=("wp-config.php fails to load or the database cannot be reached (wp-cli status $rc): no nightly database backup")
 		# Show the output if none of it matched above
 		grep -qE 'PHP |^Error|^Warning' <<< "$out" || while IFS= read -r line; do
 			[ -n "$line" ] && issues+=("    $line")
